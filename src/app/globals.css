@@ -1,0 +1,88 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme {
+  --color-board: #e9eff7;
+  --color-paper: #ffffff;
+  --color-ink: #14233b;
+  --color-pencil: #4d5f7a;
+  --color-rule: #cbd6e4;
+  --color-marker: #1f4fe0;
+  --color-marker-soft: #e2e9fd;
+  --color-warn: #8a5200;
+  --color-warn-fill: #f3a712;
+  --color-warn-soft: #fff1d3;
+  --color-danger: #bf1736;
+  --color-danger-soft: #fde4e8;
+  --color-good: #0a6b4f;
+  --color-good-soft: #d9f2e8;
+  --color-read: #1f4fe0;
+  --color-write: #7b35c9;
+  --color-media: #08807a;
+  --color-bot: #14233b;
+  --font-sans: var(--font-atkinson), system-ui, sans-serif;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+  h1, h2, h3 {
+    font-weight: 750;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+  button:not(:disabled), summary, select, input[type="range"] {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-marker);
+    outline-offset: 2px;
+  }
+  input[type="range"] {
+    accent-color: var(--color-marker);
+    width: 100%;
+  }
+}
+
+.react-flow {
+  --xy-background-color: var(--color-board);
+  --xy-background-pattern-dots-color-default: #b4c3d6;
+  --xy-connectionline-stroke-default: var(--color-marker);
+  --xy-connectionline-stroke-width-default: 2.5;
+}
+.react-flow__handle {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--color-paper);
+  background: var(--color-marker);
+}
+.react-flow__handle.is-fixed {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  opacity: 0;
+}
+.react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke: var(--color-marker) !important;
+  stroke-width: 7px !important;
+  stroke-opacity: 1 !important;
+}
+.react-flow__node:focus-visible {
+  outline: 3px solid var(--color-marker);
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
