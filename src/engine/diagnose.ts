@@ -135,7 +135,9 @@ const connection: Check = (part, _m, { graph, nameOf }) => {
 
 const outage: Check = (part, m, { graph, nameOf }) => {
   if (m.up || m.load === 0) return null;
-  const spread: Fix | null = part.config.managed ? null : {
+  // A database with a standby comes back by itself.
+  const takingOver = m.readOnly;
+  const spread: Fix | null = part.config.managed || takingOver ? null : {
     label: "Spread over 2 zones",
     tradeoff: "You pay for spare capacity that is idle on a normal day.",
     edits: [...balancerFor(part, graph), config(part.id, { ...runServers(part, Math.max(2, m.totalInstances)), zones: 2 })],
@@ -143,8 +145,8 @@ const outage: Check = (part, m, { graph, nameOf }) => {
   return {
     id: `down-${part.id}`, severity: "critical", partId: part.id,
     title: `${nameOf(part)} is down`,
-    evidence: "It is receiving requests but has no healthy copy left.",
-    why: "Everything that depends on it now fails or waits for a time-out. A part with a second copy in another zone would have survived.",
+    evidence: takingOver ? "Its primary failed, and the standby needs about 20 seconds to take over." : "It is receiving requests but has no healthy copy left.",
+    why: takingOver ? "A standby answers nothing until it is promoted. A read replica could keep answering reads during those seconds." : "Everything that depends on it now fails or waits for a time-out. A part with a second copy in another zone would have survived.",
     fixes: [
       { label: "Repair it", tradeoff: "Works now, but the next failure will hurt just as much.", edits: [], events: repairs(part) },
       ...(spread ? [spread] : []),

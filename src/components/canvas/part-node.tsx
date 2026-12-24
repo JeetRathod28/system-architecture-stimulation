@@ -9,7 +9,7 @@ import { formatCount, formatRate } from "@/lib/format";
 import { CopyTiles } from "./copy-tiles";
 import type { Part, PartMetrics } from "@/engine/types";
 
-export type PartNodeType = Node<{ partId: string; editable: boolean }, "part">;
+export type PartNodeType = Node<{ partId: string; editable: boolean; hidden?: boolean }, "part">;
 
 const NEARLY_FULL = 0.75;
 /** Longer names are set smaller, so a single long word still fits the card. */
@@ -62,7 +62,24 @@ function PartNodeView({ data, selected }: NodeProps<PartNodeType>) {
   const part = useSimulator((state) => state.design.parts.find((item) => item.id === data.partId));
   const metrics = useSimulator((state) => state.metrics?.parts[data.partId]);
   if (!part) return null;
+  if (data.hidden) return <HiddenCard part={part} />;
   return <PartCard part={part} metrics={metrics} selected={selected} editable={data.editable} />;
+}
+
+/** Only what an outsider would know: that the part exists. */
+function HiddenCard({ part }: { part: Part }) {
+  const face = useFace(part.service);
+  return (
+    <div className="min-h-25 w-41 cursor-pointer rounded-xl border-2 border-dashed border-pencil bg-paper p-2.5 hover:bg-marker-soft">
+      <Handle type="target" position={Position.Left} isConnectable={false} className="is-fixed" />
+      <div className="flex items-center gap-2.5">
+        <ServiceLogo service={part.service} size={42} />
+        <div className={`${face.short.length > LONG_NAME ? "text-[13px]" : "text-[15px]"} min-w-0 font-bold leading-tight`}>{face.short}</div>
+      </div>
+      <div className="mt-2 text-xs font-semibold text-pencil">Click to look inside</div>
+      <Handle type="source" position={Position.Right} isConnectable={false} className="is-fixed" />
+    </div>
+  );
 }
 
 function PartCard({ part, metrics, selected, editable }: { part: Part; metrics: PartMetrics | undefined; selected: boolean; editable: boolean }) {

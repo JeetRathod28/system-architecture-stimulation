@@ -47,6 +47,12 @@ describe("diagnosis", () => {
     expect(check(applyEdits(design, found.fixes[0].edits), { usersRps: 500 }).metrics.backlog).toBeCloseTo(0);
   });
 
+  it("says that a standby is taking over, instead of claiming that no copy is left", () => {
+    const twoZones = build({ u: ["users", reads], lb: "elb", app: ["ec2", { capacity: 1e6, instances: 2, zones: 2 }], db: ["rds", { zones: 2 }] }, "u > lb > app > db");
+    const down = check(twoZones, { usersRps: 500 }, [{ at: 20, event: { type: "zone", down: true } }]).findings.find((finding) => finding.id === "down-db")!;
+    expect(down.evidence).toContain("standby");
+    expect(down.fixes.map((fix) => fix.label).join()).not.toContain("2 zones");
+  });
   it("offers a repair when a part is down", () => {
     const design = build({ u: ["users", reads], app: "ec2" }, "u > app");
     const crash: { at: number; event: SimEvent }[] = [{ at: 2, event: { type: "fail", partId: "app", count: 1 } }];

@@ -22,6 +22,9 @@ interface BoardProps {
   editable: boolean;
   /** Called with a plain explanation when a connection is refused. */
   onProblem?: (message: string) => void;
+  /** Games hide what the other parts are doing until the player looks inside. */
+  revealed?: ReadonlySet<string>;
+  onPartClick?: (partId: string) => void;
 }
 
 export function Board(props: BoardProps) {
@@ -32,7 +35,7 @@ export function Board(props: BoardProps) {
   );
 }
 
-function BoardCanvas({ editable, onProblem }: BoardProps) {
+function BoardCanvas({ editable, onProblem, revealed, onPartClick }: BoardProps) {
   const store = useSimulatorStore();
   const design = useSimulator((state) => state.design);
   const selection = useSimulator((state) => state.selection);
@@ -52,7 +55,7 @@ function BoardCanvas({ editable, onProblem }: BoardProps) {
         id: part.id,
         type: "part" as const,
         position: { x: part.x, y: part.y },
-        data: { partId: part.id, editable },
+        data: { partId: part.id, editable, hidden: revealed !== undefined && !revealed.has(part.id) },
         selected: selection?.type === "part" && selection.id === part.id,
         ariaLabel: `${getService(part.service).aws.name}, ${part.id}`,
       }));
@@ -61,7 +64,7 @@ function BoardCanvas({ editable, onProblem }: BoardProps) {
       id: link.id, type: "flow" as const, source: link.source, target: link.target, data: { carries: link.carries },
       selected: selection?.type === "link" && selection.id === link.id,
     })));
-  }, [design, selection, editable, setNodes, setEdges]);
+  }, [design, selection, editable, revealed, setNodes, setEdges]);
 
   const partCount = design.parts.length;
   useEffect(() => {
@@ -150,6 +153,7 @@ function BoardCanvas({ editable, onProblem }: BoardProps) {
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={handleNodes} onEdgesChange={handleEdges} onConnect={handleConnect} onNodeDragStop={(_event, _node, moved) => savePositions(moved)} onBeforeDelete={handleDelete}
+        onNodeClick={onPartClick && ((_event, node) => onPartClick(node.id))}
         onPaneClick={() => store.getState().select(null)}
         nodesDraggable={editable} nodesConnectable={editable} elementsSelectable={editable} nodesFocusable={editable} edgesFocusable={editable}
         deleteKeyCode={editable ? ["Backspace", "Delete"] : null}

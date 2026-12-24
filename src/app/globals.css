@@ -80,6 +80,24 @@
   border-radius: 12px;
 }
 
+@keyframes game-fall {
+  from { transform: translateY(0); }
+  to { transform: translateY(var(--fall)); }
+}
+@keyframes game-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+@keyframes game-pop {
+  0% { transform: scale(0); }
+  70% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+@keyframes game-shake {
+  25% { transform: translateX(-5px); }
+  75% { transform: translateX(5px); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     transition-duration: 0.01ms !important;

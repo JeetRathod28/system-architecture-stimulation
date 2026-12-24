@@ -7,8 +7,9 @@ import { createSimulator, type SimulatorOptions, type SimulatorState, type Simul
 const SimulatorContext = createContext<SimulatorStore | null>(null);
 const FRAME_MS = 250;
 
-export function SimulatorProvider({ options, children }: { options: SimulatorOptions; children: ReactNode }) {
-  const [store] = useState(() => createSimulator(options));
+/** Give either the options for a new simulator, or one that already exists. */
+export function SimulatorProvider({ children, ...source }: { children: ReactNode } & ({ options: SimulatorOptions } | { store: SimulatorStore })) {
+  const [store] = useState(() => ("store" in source ? source.store : createSimulator(source.options)));
 
   useEffect(() => {
     // Show real numbers straight away instead of an empty first frame.

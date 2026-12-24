@@ -9,6 +9,7 @@ const WAYS = [
   { href: "/learn", title: "Take the lessons", text: "16 steps from one server to a cricket final. Each one breaks, and you repair it." },
   { href: "/sandbox", title: "Build your own", text: "Drag in servers, caches, queues and databases. Raise the traffic until something gives." },
   { href: "/architectures", title: "Open a real shape", text: "Live streaming, video, chat, flash sales, and the styles behind them." },
+  { href: "/games", title: "Play a game", text: "Survive a cricket final, solve a breakdown, or beat a cache at its own job." },
   { href: "/services", title: "Know your AWS", text: "What each service solves, shown with and without it." },
 ];
 
@@ -24,7 +25,7 @@ export default function Home() {
       </section>
       <LiveHero />
       <nav aria-label="Ways to learn" className="mx-auto max-w-7xl px-5 py-12">
-        <ul className="grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+        <ul className="grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-5">
           {WAYS.map((way) => (
             <li key={way.href}>
               <Link href={way.href} className="text-xl font-bold text-marker underline underline-offset-4">{way.title}</Link>

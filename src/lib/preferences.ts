@@ -58,6 +58,23 @@ const isStringList = (value: unknown): value is string[] => Array.isArray(value)
 
 export const skinPreference = createPreference<Skin>("sds:skin", "aws", isSkin);
 export const hintsPreference = createPreference<boolean>("sds:hints", true, isBoolean);
+export interface BestResult {
+  stars: number;
+  score: number;
+}
+const isBestResults = (value: unknown): value is Record<string, BestResult> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+  && Object.values(value).every((item) => typeof item === "object" && item !== null && [0, 1, 2, 3].includes(item.stars) && Number.isFinite(item.score) && item.score >= 0);
+export const bestResults = createPreference<Record<string, BestResult>>("sds:games", {}, isBestResults);
+
+/** Keeps the better of the old and the new result. */
+export function recordResult(gameId: string, result: BestResult): void {
+  const all = bestResults.read();
+  const best = Object.hasOwn(all, gameId) ? all[gameId] : undefined;
+  if (best && (best.stars > result.stars || (best.stars === result.stars && best.score >= result.score))) return;
+  bestResults.write({ ...all, [gameId]: result });
+}
+
 export const finishedLessons = createPreference<string[]>("sds:finished", [], isStringList);
 
 export function useMediaQuery(query: string): boolean {
