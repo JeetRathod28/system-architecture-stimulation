@@ -5,10 +5,11 @@ import { SimulatorProvider, useSimulatorStore } from "@/components/simulator-con
 import { Button } from "@/components/ui/controls";
 import { Workbench } from "@/components/workbench";
 import { build } from "@/design/build";
+import { readStored, writeStored } from "@/lib/storage";
+import { autosave } from "@/store/autosave";
 import { MAX_FILE_BYTES, parseFile, serialise } from "@/store/files";
 
 export const STORAGE_KEY = "sds:sandbox";
-const SAVE_DELAY_MS = 600;
 
 const starter = build({ users: "users", app: "ec2", db: "rds" }, "users > app > db");
 const options = { design: starter, traffic: { usersRps: 200, botRps: 0 } };
@@ -29,36 +30,26 @@ function FileTools() {
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const restored = useRef(false);
+
   useEffect(() => {
-    let restoreMessage: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
+    // Next.js keeps this page while another one is open and runs this again on return. The board is then newer than the saved copy.
+    if (!restored.current) {
+      restored.current = true;
+      const saved = readStored(STORAGE_KEY);
       const result = saved ? parseFile(saved) : null;
       if (result?.ok) store.getState().load(result.value.design, result.value.traffic);
       if (saved && result && !result.ok) {
-        window.localStorage.setItem(BACKUP_KEY, saved);
-        restoreMessage = setTimeout(() => setError(`Your saved design could not be reopened, so this is a new one. ${result.error}`), 0);
+        writeStored(BACKUP_KEY, saved);
+        setTimeout(() => setError(`Your saved design could not be reopened, so this is a new one. ${result.error}`), 0);
       }
-    } catch {
-      // Storage is blocked. The sandbox still works, it just will not be remembered.
     }
-    let timer: ReturnType<typeof setTimeout>;
-    const unsubscribe = store.subscribe((state, previous) => {
-      if (state.design === previous.design && state.sim.traffic === previous.sim.traffic) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        const { design, sim } = store.getState();
-        try {
-          window.localStorage.setItem(STORAGE_KEY, serialise({ design, traffic: sim.traffic }));
-        } catch {
-          // Storage is blocked or full. Export still works.
-        }
-      }, SAVE_DELAY_MS);
-    });
+    const saver = autosave(store, (text) => writeStored(STORAGE_KEY, text));
+    // Closing or reloading the tab does not run the cleanup below.
+    window.addEventListener("pagehide", saver.flush);
     return () => {
-      clearTimeout(timer);
-      clearTimeout(restoreMessage);
-      unsubscribe();
+      window.removeEventListener("pagehide", saver.flush);
+      saver.stop();
     };
   }, [store]);
 

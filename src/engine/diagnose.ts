@@ -1,4 +1,5 @@
 import { lacksBalancer } from "./capacity";
+import { clampConfig, LIMITS } from "./defaults";
 import { graphOf, type Graph } from "./graph";
 import { isAsync } from "./routing";
 import type { Design, LinkCarries, Metrics, Part, PartConfig, PartMetrics, SimEvent } from "./types";
@@ -70,18 +71,51 @@ function callersOf(part: Part, graph: Graph): Part[] {
   return graph.incoming.get(part.id)!.map((link) => graph.byId.get(link.source)!);
 }
 
+const isCompute = (part: Part) => isServer(part) || part.kind === "function";
+
+/** Being busy is normal for these: they take messages as fast as they can, and the queue shows whether that is enough. A topic does not wait, so it does not count. */
+function onlyReadsMessages(part: Part, graph: Graph): boolean {
+  const callers = callersOf(part, graph);
+  return callers.length > 0 && callers.every((caller) => caller.kind === "queue" || caller.kind === "stream");
+}
+
 /** Most serious first. Pure: the same design and metrics always give the same advice. */
 export function diagnose(design: Design, metrics: Metrics, nameOf: (part: Part) => string): Finding[] {
   const context: Context = { graph: graphOf(design), metrics, nameOf };
-  const findings = design.parts.flatMap((part) => findingsFor(part, metrics.parts[part.id], context));
+  const findings = design.parts.flatMap((part) => findingsFor(part, metrics.parts[part.id], context))
+    .map((finding) => ({ ...finding, fixes: finding.fixes.filter((fix) => changesSomething(fix, context.graph)) }));
+  if (metrics.successRate < 0.99 && findings.every((finding) => finding.severity === "tip")) findings.push(unexplained(context));
   const rank = { critical: 0, warning: 1, tip: 2 };
   const loadOf = (finding: Finding) => (finding.partId ? (metrics.parts[finding.partId]?.load ?? 0) : 0);
   return findings.sort((a, b) => rank[a.severity] - rank[b.severity] || loadOf(b) - loadOf(a));
 }
 
+/** A part may already be at its largest setting. */
+function changesSomething({ edits, events }: Fix, graph: Graph): boolean {
+  if (events && events.length > 0) return true;
+  return edits.some((edit) => {
+    if (edit.type !== "config") return true;
+    const before = graph.byId.get(edit.partId)!.config;
+    const after = clampConfig({ ...before, ...edit.patch });
+    return (Object.keys(after) as (keyof PartConfig)[]).some((key) => after[key] !== before[key]);
+  });
+}
+
+/** Silence would read as "all is well", so failing requests are always mentioned. */
+function unexplained({ graph, metrics, nameOf }: Context): Finding {
+  const busiest = [...graph.byId.values()].filter((part) => part.kind !== "client").sort((a, b) => (metrics.parts[b.id]?.load ?? 0) - (metrics.parts[a.id]?.load ?? 0))[0];
+  return {
+    id: "unexplained", severity: "critical", partId: busiest?.id ?? null,
+    title: "Some requests are failing",
+    evidence: `${count(metrics.users.failed + metrics.users.blocked)} of ${count(metrics.users.offered)} user requests fail each second.`,
+    why: `No single part stands out.${busiest ? ` ${nameOf(busiest)} is the busiest, so look there first.` : ""} Right after a change this can also be the system catching up.`,
+    fixes: [],
+  };
+}
+
 function findingsFor(part: Part, m: PartMetrics | undefined, context: Context): Finding[] {
   if (!m) return [];
-  const checks = [connection, outage, failover, oneAddress, serverLoad, databaseLoad, backlog, streamLoad, droppedEvents, bots, strictRules, heavyMedia, retryStorm, singlePoint, idleServers];
+  const checks = [connection, outage, failover, oneAddress, serverLoad, functionLoad, cacheLoad, databaseLoad, backlog, streamLoad, droppedEvents, bots, strictRules, heavyMedia, retryStorm, singlePoint, idleServers];
   return checks.flatMap((check) => check(part, m, context) ?? []);
 }
 
@@ -141,10 +175,10 @@ const oneAddress: Check = (part, m, { graph, nameOf }) => {
 };
 
 const serverLoad: Check = (part, m, { graph, nameOf, metrics }) => {
-  if (part.kind !== "service" || !m.up || m.load < BUSY || (lacksBalancer(part, graph) && m.totalInstances > 1)) return null;
+  if (!isServer(part) || onlyReadsMessages(part, graph) || !m.up || m.load < BUSY || (lacksBalancer(part, graph) && m.totalInstances > 1)) return null;
   const { size } = part.config;
   const running = m.totalInstances;
-  const wanted = Math.max(running + 1, Math.ceil((running * m.load) / COMFORTABLE));
+  const wanted = Math.min(LIMITS.instances.max, Math.max(running + 1, Math.ceil((running * m.load) / COMFORTABLE)));
   const balancer = balancerFor(part, graph);
   const fixes: Fix[] = [
     {
@@ -159,6 +193,10 @@ const serverLoad: Check = (part, m, { graph, nameOf, metrics }) => {
       tradeoff: `New servers take about ${part.config.bootSeconds} seconds, so sudden spikes still hurt.`,
       edits: [...balancer, config(part.id, { autoScale: true, minInstances: running, maxInstances: Math.max(part.config.maxInstances, wanted * 2) })],
     });
+  }
+  const callers = callersOf(part, graph);
+  if (part.kind === "worker" && callers.every(isCompute) && m.arriving.read + m.arriving.media + m.arriving.bot === 0) {
+    fixes.push({ label: "Put a queue in front", tradeoff: "Callers get 'accepted' instead of 'done', and the work finishes later.", edits: [{ type: "insertBefore", partId: part.id, service: "sqs" }] });
   }
   if (size < 8) {
     fixes.push({
@@ -176,13 +214,38 @@ const serverLoad: Check = (part, m, { graph, nameOf, metrics }) => {
   };
 };
 
+const functionLoad: Check = (part, m, { graph, nameOf }) => {
+  if (part.kind !== "function" || onlyReadsMessages(part, graph) || !m.up || m.load < BUSY) return null;
+  const { maxInstances } = part.config;
+  const wanted = Math.min(LIMITS.maxInstances.max, Math.ceil((maxInstances * m.load) / COMFORTABLE));
+  return {
+    id: `functions-${part.id}`, severity: m.load > 1 ? "critical" : "warning", partId: part.id,
+    title: m.load > 1 ? `${nameOf(part)} has reached its limit` : `${nameOf(part)} is close to its limit`,
+    evidence: `${percent(m.load)} of what ${count(maxInstances)} copies can do at the same time.`,
+    why: "Functions add copies by themselves, but only up to a limit on how many may run at once. Requests above that limit are refused.",
+    fixes: wanted > maxInstances ? [{ label: `Allow ${count(wanted)} copies at once`, tradeoff: "You pay for every call, and the database behind it must cope with that many callers.", edits: [config(part.id, { maxInstances: wanted })] }] : [],
+  };
+};
+
+const cacheLoad: Check = (part, m, { nameOf }) => {
+  if (part.kind !== "cache" || !m.up || m.load < BUSY) return null;
+  const wanted = Math.min(LIMITS.instances.max, Math.max(m.totalInstances + 1, Math.ceil((m.totalInstances * m.load) / COMFORTABLE)));
+  return {
+    id: `cache-${part.id}`, severity: m.load > 1 ? "critical" : "warning", partId: part.id,
+    title: m.load > 1 ? `${nameOf(part)} is overloaded` : `${nameOf(part)} is nearly full`,
+    evidence: `${percent(m.load)} of capacity over ${m.totalInstances} node${m.totalInstances === 1 ? "" : "s"}.`,
+    why: "Memory is fast, but one node still answers a limited number of questions per second. What it cannot answer falls through to the database.",
+    fixes: [{ label: `Use ${wanted} nodes`, tradeoff: "More memory to pay for.", edits: [config(part.id, runServers(part, wanted))] }],
+  };
+};
+
 const databaseLoad: Check = (part, m, { graph, nameOf }) => {
   if (part.kind !== "database" || !m.up || m.load < BUSY) return null;
   const { replicas, shards, hotKey } = part.config;
   const reads = m.arriving.read + m.arriving.bot;
   const writeWork = m.arriving.write * 3;
   const mostlyReads = reads > writeWork;
-  const servers = callersOf(part, graph).filter((caller) => ["service", "function", "worker"].includes(caller.kind));
+  const servers = callersOf(part, graph).filter(isCompute);
   const uncached = servers.filter((server) => !graph.outgoing.get(server.id)!.some((link) => graph.byId.get(link.target)!.kind === "cache"));
   const fixes: Fix[] = [];
 
@@ -237,25 +300,41 @@ const backlog: Check = (part, m, { graph, nameOf, metrics }) => {
   if (m.backlog < NOTICEABLE_BACKLOG) return null;
   const slowest = consumers.reduce((a, b) => ((metrics.parts[a.id]?.handled ?? 0) <= (metrics.parts[b.id]?.handled ?? 0) ? a : b));
   const arrivingRate = m.handled;
+  const isFunction = slowest.kind === "function";
+  // Consumers may read from several queues, and must keep up with all of them.
+  const workRate = callersOf(slowest, graph).reduce((sum, caller) => sum + (metrics.parts[caller.id]?.handled ?? 0), 0);
   const perCopy = slowest.config.capacity * slowest.config.size;
-  const running = metrics.parts[slowest.id]?.totalInstances ?? slowest.config.instances;
-  const wanted = Math.max(running + 1, Math.ceil(arrivingRate / perCopy / COMFORTABLE));
+  const running = isFunction ? slowest.config.maxInstances : (metrics.parts[slowest.id]?.totalInstances ?? slowest.config.instances);
+  const mostCopies = isFunction ? LIMITS.maxInstances.max : LIMITS.instances.max;
+  const wanted = Math.min(mostCopies, Math.max(running + 1, Math.ceil(workRate / perCopy / COMFORTABLE)));
+  const consumer = metrics.parts[slowest.id];
+  if (consumer?.up === false) {
+    return {
+      id: `backlog-${part.id}`, severity: "warning", partId: part.id,
+      title: `Work is piling up in ${nameOf(part)}`,
+      evidence: `${count(m.backlog)} messages waiting, with ${count(arrivingRate)} more each second.`,
+      why: `${nameOf(slowest)} is down, so it picks up no work. The messages are safe and will be handled once it is back.`,
+      fixes: [{ label: `Repair ${nameOf(slowest)}`, tradeoff: "The line takes a while to empty afterwards.", edits: [], events: repairs(slowest) }],
+    };
+  }
+  // Some work still getting through means more consumers do help.
+  const broken = (consumer?.success ?? 1) > 0.1 ? undefined : graph.outgoing.get(slowest.id)!.map((link) => graph.byId.get(link.target)!).find((target) => metrics.parts[target.id]?.up === false);
   const limited = part.kind === "stream" && isServer(slowest) && running >= part.config.partitions;
-  const moreWorkers: Edit = config(slowest.id, runServers(slowest, wanted));
-  const edits = part.kind === "stream" && wanted > part.config.partitions ? [config(part.id, { partitions: wanted }), moreWorkers] : [moreWorkers];
+  const moreWorkers: Edit = config(slowest.id, isFunction ? { maxInstances: wanted } : runServers(slowest, wanted));
+  const edits = part.kind === "stream" && !isFunction && wanted > part.config.partitions ? [config(part.id, { partitions: wanted }), moreWorkers] : [moreWorkers];
   return {
     id: `backlog-${part.id}`, severity: "warning", partId: part.id,
     title: `Work is piling up in ${nameOf(part)}`,
     evidence: `${count(m.backlog)} messages waiting, with ${count(arrivingRate)} more each second.`,
-    why: limited
+    why: broken ? `${nameOf(slowest)} cannot finish anything while ${nameOf(broken)} is down, so messages go back in line. Nothing is lost, and more consumers would not help.` : limited
       ? `Each partition feeds one consumer at a time. With ${part.config.partitions} partitions, only ${part.config.partitions} consumers can work, however many you run.`
       : `${nameOf(slowest)} finishes work more slowly than it arrives. Users are fine for now, but results get later and later.`,
-    fixes: isServer(slowest) ? [{ label: edits.length > 1 ? `Use ${times(wanted)} partitions and ${times(wanted)} consumers` : `Run ${times(wanted)} consumers`, tradeoff: edits.length > 1 ? "Changing partitions can change which partition a key lands in, so order may shift." : "More servers to pay for, and more load on whatever they call.", edits }] : [],
+    fixes: isCompute(slowest) && !broken ? [{ label: edits.length > 1 ? `Use ${times(wanted)} partitions and ${times(wanted)} consumers` : `Run ${times(wanted)} consumers`, tradeoff: edits.length > 1 ? "Changing partitions can change which partition a key lands in, so order may shift." : "More servers to pay for, and more load on whatever they call.", edits }] : [],
   };
 };
 
 const streamLoad: Check = (part, m, { nameOf }) => {
-  if (part.kind !== "stream" || m.load < BUSY) return null;
+  if (part.kind !== "stream" || !m.up || m.load < BUSY) return null;
   const wanted = Math.ceil((part.config.partitions * m.load) / COMFORTABLE);
   return {
     id: `partitions-${part.id}`, severity: m.load > 1 ? "critical" : "warning", partId: part.id,
@@ -312,7 +391,7 @@ const strictRules: Check = (part, m, { nameOf }) => {
 };
 
 const heavyMedia: Check = (part, m, { graph, nameOf }) => {
-  if (!isServer(part) || m.arriving.media * 4 < m.arriving.read || m.load < 0.5) return null;
+  if (!isServer(part) || m.arriving.media === 0 || m.arriving.media * 4 < m.arriving.read + m.arriving.write || m.load < 0.5) return null;
   const hasCdn = [...graph.byId.values()].some((other) => other.kind === "cdn");
   const users = [...graph.byId.values()].find((other) => other.kind === "client");
   if (hasCdn || !users) return null;

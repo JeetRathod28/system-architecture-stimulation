@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { withNames } from "@/content/naming";
 import { getService } from "@/content/services";
 import { skinPreference } from "@/lib/preferences";
 import type { Skin } from "@/content/service-types";
@@ -8,6 +9,12 @@ import type { Skin } from "@/content/service-types";
 export function useFace(serviceId: string, forced?: Skin) {
   const chosen = skinPreference.use();
   return getService(serviceId)[forced ?? chosen];
+}
+
+/** Turns lesson text into words that match the names on the board. */
+export function useNames(): (text: string) => string {
+  const skin = skinPreference.use();
+  return (text) => withNames(text, skin);
 }
 
 /** Decorative: the name always appears next to it as text. */

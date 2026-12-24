@@ -35,11 +35,12 @@ export function Coach() {
   const findings = useFindings();
   const applyFix = useApplyFix();
   const store = useSimulatorStore();
+  const isQuiet = useSimulator((state) => state.steadyMetrics?.users.offered === 0);
 
   return (
     <Panel title="Coach" action={<button type="button" aria-pressed={!hints} onClick={() => hintsPreference.write(!hints)} className="text-sm font-semibold text-marker underline underline-offset-2">{hints ? "Hide hints" : "Show hints"}</button>}>
       {!hints && <p className="text-sm text-pencil">Hints are off. Read the board: which part turned red first, and what feeds it?</p>}
-      {hints && findings.length === 0 && <p className="text-sm">Everything is healthy. Raise the traffic or break something to see what gives way first.</p>}
+      {hints && findings.length === 0 && <p className="text-sm">{isQuiet ? "Nobody is visiting yet. Add Users from the parts list and connect them to the first part." : "Everything is healthy. Raise the traffic or break something to see what gives way first."}</p>}
       {hints && (
         <ul className="space-y-3">
           {findings.slice(0, MAX_SHOWN).map((finding) => (

@@ -49,10 +49,12 @@ export interface SimulatorState {
   /** Selects a part and brings it into view. */
   visit: (partId: string) => void;
   send: (event: SimEvent) => void;
+  /** The traffic a restart begins with. Attacks and spikes are events, so a restart ends them. */
+  setTraffic: (change: Partial<Traffic>) => void;
   setRunning: (running: boolean) => void;
   setSpeed: (speed: number) => void;
   advance: (seconds: number) => void;
-  restart: () => void;
+  restart: (traffic?: Traffic) => void;
   load: (design: Design, traffic: Traffic, options?: { canUndo?: boolean }) => void;
 }
 
@@ -111,6 +113,11 @@ export function createSimulator({ design, traffic, schedule = [], running = true
       select: (selection) => set({ selection }),
       visit: (partId) => set({ selection: { type: "part", id: partId }, focus: { partId } }),
       send: (event) => set({ sim: applyEvent(get().sim, event, get().design) }),
+      setTraffic: (change) => {
+        startTraffic = { ...startTraffic, ...change };
+        const { sim } = get();
+        set({ sim: { ...sim, traffic: { ...sim.traffic, ...change } } });
+      },
       setRunning: (next) => set({ running: next }),
       setSpeed: (next) => set({ speed: next }),
 
@@ -128,7 +135,10 @@ export function createSimulator({ design, traffic, schedule = [], running = true
         const isStale = !steadyMetrics || !metrics || metrics.time - steadyMetrics.time >= 1;
         set({ sim, metrics, steadyMetrics: isStale ? metrics : steadyMetrics, successHistory: [...successHistory, ...samples].slice(-HISTORY_LENGTH) });
       },
-      restart: () => set({ sim: createState(get().design, startTraffic), ...fresh() }),
+      restart: (nextTraffic = startTraffic) => {
+        startTraffic = nextTraffic;
+        set({ sim: createState(get().design, startTraffic), ...fresh() });
+      },
       load: (nextDesign, nextTraffic, { canUndo = false } = {}) => {
         startTraffic = nextTraffic;
         const { past, design: before } = get();

@@ -1,6 +1,6 @@
 import { MEASURES, type Check, type Lesson } from "@/content/lesson-types";
 import { applyEvent, createState, step } from "@/engine/simulate";
-import type { Design, Metrics } from "@/engine/types";
+import type { Design, Metrics, Part, PartConfig } from "@/engine/types";
 import { patchPart } from "./edits";
 
 const STEP_SECONDS = 0.5;
@@ -13,10 +13,14 @@ export interface CheckResult {
 
 /** Keeps the user mix and any fixed settings as the lesson defines them. */
 export function applyLessonRules(lesson: Lesson, design: Design): Design {
-  const original = new Map(lesson.design.parts.map((part) => [part.id, part]));
+  const crowds = lesson.design.parts.filter((part) => part.kind === "client");
+  const isOriginal = (part: Part) => crowds.some((crowd) => crowd.id === part.id);
+  // Extra users would draw visitors away from the system being tested. Only one part may stand in for deleted users.
+  const standIn = design.parts.some(isOriginal) ? undefined : design.parts.find((part) => part.kind === "client");
+  const crowdFor = (part: Part): Partial<PartConfig> => crowds.find((crowd) => crowd.id === part.id)?.config ?? (part === standIn ? crowds[0].config : { trafficShare: 0 });
   let result = design;
   for (const part of design.parts) {
-    const rules = part.kind === "client" ? (original.get(part.id) ?? lesson.design.parts.find((p) => p.kind === "client"))?.config : lesson.fixed?.settings[part.kind];
+    const rules = part.kind === "client" ? crowdFor(part) : lesson.fixed?.settings[part.kind];
     if (rules) result = patchPart(result, part.id, rules);
   }
   return result;

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { SimulatorProvider, useSimulator, useSimulatorStore } from "@/components/simulator-context";
 import { buttonClass } from "@/components/ui/button-class";
 import { Button } from "@/components/ui/controls";
-import { useFace } from "@/components/ui/service-logo";
+import { useFace, useNames } from "@/components/ui/service-logo";
 import { Workbench } from "@/components/workbench";
 import { CONCEPTS } from "@/content/concepts";
 import { MEASURES, type Lesson } from "@/content/lesson-types";
@@ -15,6 +15,8 @@ import { applyEdits, editsAreDone } from "@/design/edits";
 import { applyLessonRules, evaluateLesson } from "@/design/evaluate";
 import { formatClock } from "@/lib/format";
 import { finishedLessons } from "@/lib/preferences";
+import { readStored, removeStored, writeStored } from "@/lib/storage";
+import { parseProgress, progressKey, serialiseProgress } from "@/store/lesson-progress";
 import type { Edit } from "@/engine/diagnose";
 import { Recall } from "./recall";
 
@@ -35,7 +37,46 @@ function Guide({ lesson }: { lesson: Lesson }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const number = LESSONS.findIndex((item) => item.id === lesson.id) + 1;
 
+  const restored = useRef(false);
+  const finished = useRef(false);
+
+  useEffect(() => {
+    const key = progressKey(lesson.id);
+    if (!restored.current) {
+      restored.current = true;
+      const saved = parseProgress(readStored(key) ?? "", STAGES.length);
+      if (saved && saved.stage > 0) {
+        store.getState().load(applyLessonRules(lesson, saved.design), lesson.traffic);
+        store.getState().setRunning(true);
+        setTimeout(() => setStage(saved.stage), 0);
+        return;
+      }
+    }
+    if (stage === 0 || finished.current) {
+      // Nothing to continue, so the lesson opens from the beginning next time.
+      removeStored(key);
+      return;
+    }
+    const save = () => {
+      if (!finished.current) writeStored(key, serialiseProgress({ stage, design: store.getState().design, traffic: lesson.traffic }));
+    };
+    save();
+    return store.subscribe((state, previous) => {
+      if (state.design !== previous.design) save();
+    });
+  }, [store, lesson, stage]);
+
+  function finish() {
+    finished.current = true;
+    removeStored(progressKey(lesson.id));
+  }
+  function startAgain() {
+    store.getState().load(lesson.design, lesson.traffic);
+    store.getState().setRunning(false);
+    setStage(0);
+  }
   function go(next: number) {
+    finished.current = false;
     setStage(next);
     store.getState().select(null);
     if (next === 1) replay();
@@ -69,16 +110,18 @@ function Guide({ lesson }: { lesson: Lesson }) {
         {stage === 3 && <FixIt lesson={lesson} onReplay={replay} onNext={() => go(4)} />}
         {stage === 4 && <TestIt lesson={lesson} onBack={() => go(3)} onNext={() => go(5)} />}
         {stage === 5 && <Understand lesson={lesson} onNext={() => go(6)} />}
-        {stage === 6 && <Finish lesson={lesson} next={LESSONS[number]} />}
+        {stage === 6 && <Finish lesson={lesson} onFinish={finish} next={LESSONS[number]} />}
       </div>
+      {stage > 0 && <button type="button" className="mt-4 self-start text-sm font-semibold text-marker underline underline-offset-2" onClick={startAgain}>Start this lesson again</button>}
     </div>
   );
 }
 
 function Situation({ lesson, onNext }: { lesson: Lesson; onNext: () => void }) {
+  const names = useNames();
   return (
     <>
-      {lesson.story.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+      {lesson.story.map((paragraph) => <p key={paragraph}>{names(paragraph)}</p>)}
       <p className="rounded-lg bg-board p-3 text-sm"><strong>After this lesson you can:</strong> {lowerFirst(lesson.goal)}</p>
       <Button tone="primary" className="w-full" onClick={onNext}>Start the traffic</Button>
     </>
@@ -110,6 +153,7 @@ function Clock({ time, duration }: { time: number; duration: number }) {
 
 function FindIt({ lesson, onNext }: { lesson: Lesson; onNext: () => void }) {
   const store = useSimulatorStore();
+  const names = useNames();
   const selection = useSimulator((state) => state.selection);
   const parts = lesson.design.parts.filter((part) => part.kind !== "client");
   const picked = selection?.type === "part" ? selection.id : null;
@@ -122,7 +166,7 @@ function FindIt({ lesson, onNext }: { lesson: Lesson; onNext: () => void }) {
       </div>
       <div aria-live="polite">
         {picked && (right
-          ? <p className="rounded-lg bg-good-soft p-3"><strong>Yes.</strong> {lesson.culprit.because}</p>
+          ? <p className="rounded-lg bg-good-soft p-3"><strong>Yes.</strong> {names(lesson.culprit.because)}</p>
           : <p className="rounded-lg bg-warn-soft p-3"><strong>Not this one.</strong> Compare how busy each part is. Which one is full, or stops the others from working?</p>)}
       </div>
       <Button tone={right ? "primary" : "plain"} className="w-full" onClick={onNext}>{right ? "Fix it" : "Show me the fix"}</Button>
@@ -137,6 +181,7 @@ function PartChoice({ service, id, active, onPick }: { service: string; id: stri
 
 function FixIt({ lesson, onReplay, onNext }: { lesson: Lesson; onReplay: () => void; onNext: () => void }) {
   const store = useSimulatorStore();
+  const names = useNames();
   const design = useSimulator((state) => state.design);
   const canUndo = useSimulator((state) => state.past.length > 0);
   const done = lesson.steps.map((step) => editsAreDone(design, step.edits));
@@ -161,14 +206,14 @@ function FixIt({ lesson, onReplay, onNext }: { lesson: Lesson; onReplay: () => v
                 <span aria-hidden className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-full text-xs text-white ${done[i] ? "bg-good" : "bg-ink"}`}>{done[i] ? "✓" : i + 1}</span>
                 {step.title}{done[i] && <span className="sr-only"> (done)</span>}
               </h3>
-              {open && <p className="mt-1.5">{step.todo}</p>}
-              {done[i] && <p className="mt-1.5 text-sm">{step.notice}</p>}
+              {open && <p className="mt-1.5">{names(step.todo)}</p>}
+              {done[i] && <p className="mt-1.5 text-sm">{names(step.notice)}</p>}
               {open && <Button className="mt-2.5 w-full" onClick={() => doStep(step.edits)}>Do it for me</Button>}
             </li>
           );
         })}
       </ol>
-      {current !== -1 && <details className="text-sm"><summary className="font-semibold">Give me a hint</summary><p className="mt-1">{lesson.hint}</p></details>}
+      {current !== -1 && <details className="text-sm"><summary className="font-semibold">Give me a hint</summary><p className="mt-1">{names(lesson.hint)}</p></details>}
       {lesson.fixed && <p className="text-sm text-pencil">{lesson.fixed.note}</p>}
       <div className="flex gap-2">
         <Button className="flex-1" disabled={!canUndo} onClick={() => store.getState().undo()}>Undo</Button>
@@ -202,12 +247,13 @@ function TestIt({ lesson, onBack, onNext }: { lesson: Lesson; onBack: () => void
 }
 
 function Understand({ lesson, onNext }: { lesson: Lesson; onNext: () => void }) {
+  const names = useNames();
   const concept = CONCEPTS.find((item) => item.id === lesson.concept);
   return (
     <>
-      <p>{lesson.why}</p>
+      <p>{names(lesson.why)}</p>
       <h3>What it costs you</h3>
-      <p>{lesson.tradeoff}</p>
+      <p>{names(lesson.tradeoff)}</p>
       {concept && <p>Go deeper: <Link className="font-semibold text-marker underline underline-offset-2" href={`/concepts/${concept.id}`}>{concept.title}</Link></p>}
       <h3>Services you used</h3>
       <ul className="flex flex-wrap gap-x-4 gap-y-1">{lesson.services.map((id) => <li key={id}><ServiceLink id={id} /></li>)}</ul>
@@ -220,10 +266,11 @@ function ServiceLink({ id }: { id: string }) {
   return <Link className="font-semibold text-marker underline underline-offset-2" href={`/services/${id}`}>{useFace(id).short}</Link>;
 }
 
-function Finish({ lesson, next }: { lesson: Lesson; next: Lesson | undefined }) {
+function Finish({ lesson, onFinish, next }: { lesson: Lesson; onFinish: () => void; next: Lesson | undefined }) {
   const [correct, setCorrect] = useState(false);
   function finish() {
     setCorrect(true);
+    onFinish();
     const finished = finishedLessons.read();
     if (!finished.includes(lesson.id)) finishedLessons.write([...finished, lesson.id]);
   }

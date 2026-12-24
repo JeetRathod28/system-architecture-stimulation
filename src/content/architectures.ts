@@ -78,7 +78,7 @@ export const ARCHITECTURES: Architecture[] = [
     traffic: { usersRps: 3000, botRps: 0 },
     tour: [
       { part: "gateway", title: "One front door", text: "Clients know one address. The gateway checks identity and sends each path to its service." },
-      { part: "search", title: "The right database for each job", text: "The catalogue needs word search, so it uses OpenSearch. This freedom is a main benefit of splitting." },
+      { part: "search", title: "The right database for each job", text: "The catalogue needs word search, so it uses {opensearch}. This freedom is a main benefit of splitting." },
       { part: "carts", title: "Private data", text: "Only the cart service may touch this table. Others must ask the service. Without this rule you have a 'distributed monolith'." },
       { part: "orders", title: "A service that calls a service", text: "An order needs a payment. If payments fail, orders fail, so there is a circuit breaker here." },
     ],
@@ -90,21 +90,21 @@ export const ARCHITECTURES: Architecture[] = [
   {
     id: "serverless", name: "Serverless", group: "Styles",
     summary: "No servers to manage. Functions run on demand, and you pay per use.",
-    goodFor: "Uneven traffic, small teams, and gluing AWS services together.",
+    goodFor: "Uneven traffic, small teams, and gluing cloud services together.",
     painful: "Constant heavy load costs more, first calls can be slow, and long jobs do not fit.",
     design: build({
       users: ["users", web], cdn: "cloudfront", site: "s3", api: "api-gateway", fn: "lambda", table: "dynamodb", jobs: "sqs", worker: ["lambda", { latency: 300 }],
     }, "users > cdn > site; cdn > api > fn > table; fn > jobs > worker > table"),
     traffic: { usersRps: 1000, botRps: 0 },
     tour: [
-      { part: "site", title: "The website is just files", text: "A single-page app is stored in S3 and served by the CDN. There is no web server at all." },
+      { part: "site", title: "The website is just files", text: "A single-page app is stored in {s3} and served by the CDN. There is no web server at all." },
       { part: "fn", title: "Runs only when called", text: "Each request starts or reuses a small copy of your function. With no requests, you pay nothing for it." },
-      { part: "table", title: "A database that fits", text: "DynamoDB copes with thousands of short connections. A small SQL server would not." },
+      { part: "table", title: "A database that fits", text: "{dynamodb} copes with thousands of short connections. A small SQL server would not." },
       { part: "jobs", title: "Slow work moves behind", text: "The user gets a reply while a second function does the slow part." },
     ],
     experiments: [
       { label: "10× traffic", watch: "Copies multiply within moments, and the response time jumps briefly from cold starts.", events: [spike(10)] },
-      { label: "Lose a zone", watch: "Nothing much happens. AWS already runs these services in several zones.", events: [zoneLost] },
+      { label: "Lose a zone", watch: "Nothing much happens. The provider already runs these services in several zones.", events: [zoneLost] },
     ],
   },
   {
@@ -119,7 +119,7 @@ export const ARCHITECTURES: Architecture[] = [
     traffic: { usersRps: 800, botRps: 0 },
     tour: [
       { part: "orders", title: "It says what happened", text: "The order service saves the order and announces 'order placed'. It does not know who is listening." },
-      { part: "topic", title: "Everyone gets a copy", text: "SNS sends the event to each subscriber. A new subscriber needs no change to the order service." },
+      { part: "topic", title: "Everyone gets a copy", text: "{sns} sends the event to each subscriber. A new subscriber needs no change to the order service." },
       { part: "stockQ", title: "A queue for each listener", text: "If the stock system is slow or down, its events wait here. The others carry on." },
       { part: "stock", title: "Working at its own pace", text: "These workers may see an event twice, so handling one again must be harmless." },
     ],
@@ -169,8 +169,8 @@ export const ARCHITECTURES: Architecture[] = [
       { part: "events", title: "Hearts, polls and viewer counts", text: "Writes go into a stream and are counted afterwards. A count that is two seconds late harms nobody." },
     ],
     experiments: [
-      { label: "The last over: 3×", watch: "Requests triple, but CloudFront answers most of them. Watch how little reaches ECS, and that it still has room.", events: [spike(3)] },
-      { label: "Match ends: everyone taps home", watch: "Video requests stop and API calls explode, though no new people arrived. Watch ECS. Many systems fail here, not during the match.", events: [{ type: "mix", mediaShare: 0.2 }] },
+      { label: "The last over: 3×", watch: "Requests triple, but {cloudfront} answers most of them. Watch how little reaches {ecs}, and that it still has room.", events: [spike(3)] },
+      { label: "Match ends: everyone taps home", watch: "Video requests stop and API calls explode, though no new people arrived. Watch {ecs}. Many systems fail here, not during the match.", events: [{ type: "mix", mediaShare: 0.2 }] },
       { label: "Lose a zone mid-match", watch: "A third of the servers go. Is there enough left?", events: [zoneLost] },
       { label: "Bot attack", watch: "The firewall works at the edge, before anything expensive.", events: [{ type: "bots", botRps: 400_000 }] },
     ],

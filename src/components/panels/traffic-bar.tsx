@@ -21,7 +21,7 @@ export function TrafficBar({ lockTraffic = false }: { lockTraffic?: boolean }) {
   const zoneDown = useSimulator((state) => state.sim.zoneDown);
   const regionDown = useSimulator((state) => state.sim.regionDown);
   const spiking = useSimulator((state) => state.sim.spike !== null && state.sim.time < state.sim.spike.until);
-  const { send, setRunning, setSpeed, restart } = store.getState();
+  const { send, setTraffic, setRunning, setSpeed, restart } = store.getState();
 
   return (
     <div className="border-t border-rule bg-paper">
@@ -29,16 +29,16 @@ export function TrafficBar({ lockTraffic = false }: { lockTraffic?: boolean }) {
       <div className="flex flex-wrap items-end gap-x-6 gap-y-3 px-4 pb-3 pt-2">
         <div className="flex items-center gap-2">
           <Button tone="primary" className="w-20" onClick={() => setRunning(!running)}>{running ? "Pause" : "Run"}</Button>
-          <Button onClick={restart}>Restart</Button>
+          <Button onClick={() => restart()}>Restart</Button>
           <Choice hideLabel label="Speed" value={speed} options={[1, 2, 4, 10].map((value) => ({ value, label: `${value}×` }))} onChange={setSpeed} />
         </div>
         {!lockTraffic && (
           <>
             <div className="min-w-44 flex-1">
-              <Slider label="Users" value={Math.max(MIN_LOG, toLog(usersRps))} min={MIN_LOG} max={MAX_LOG} step={0.05} format={() => formatRate(usersRps)} onChange={(value) => send({ type: "traffic", usersRps: fromLog(value) })} />
+              <Slider label="Users" value={Math.max(MIN_LOG, toLog(usersRps))} min={MIN_LOG} max={MAX_LOG} step={0.05} format={() => formatRate(usersRps)} onChange={(value) => setTraffic({ usersRps: fromLog(value) })} />
             </div>
             <div className="min-w-36 flex-1">
-              <Slider label="Bots" value={toLog(botRps)} min={0} max={MAX_LOG} step={0.05} format={() => (botRps === 0 ? "None" : formatRate(botRps))} onChange={(value) => send({ type: "bots", botRps: value === 0 ? 0 : fromLog(value) })} />
+              <Slider label="Bots" value={toLog(botRps)} min={0} max={MAX_LOG} step={0.05} format={() => (botRps === 0 ? "None" : formatRate(botRps))} onChange={(value) => setTraffic({ botRps: value === 0 ? 0 : fromLog(value) })} />
             </div>
           </>
         )}
@@ -58,11 +58,12 @@ export function Readouts({ compact = false }: { compact?: boolean }) {
   const history = useSimulator((state) => state.successHistory);
   if (!metrics) return <div className="h-14" />;
   const { successRate } = metrics;
-  const tone = successRate >= 0.99 ? "text-good" : successRate >= 0.9 ? "text-warn" : "text-danger";
+  const isQuiet = metrics.users.offered === 0;
+  const tone = isQuiet ? "" : successRate >= 0.99 ? "text-good" : successRate >= 0.9 ? "text-warn" : "text-danger";
   return (
     <dl className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-rule px-4 py-2 text-sm">
       <div className="flex items-center gap-3">
-        <Figure label="Successful requests" value={formatPercent(successRate)} tone={tone} />
+        <Figure label="Successful requests" value={isQuiet ? "No traffic" : formatPercent(successRate)} tone={tone} />
         <Sparkline values={history} />
       </div>
       <Figure label="Response, average" value={formatDuration(metrics.latency)} />

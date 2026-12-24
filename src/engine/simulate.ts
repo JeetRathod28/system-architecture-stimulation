@@ -23,6 +23,8 @@ const TIMEOUT_MS = 1000;
 const STRICTNESS_HURTS_USERS_ABOVE = 0.7;
 const BOTTLENECK_LOAD = 0.7;
 const DATABASE_WRITE_UNITS = 3;
+/** Less than one message is rounding, not a queue. */
+const MESSAGES_WAITING = 1;
 const QUEUE_KEY = "queue";
 
 const emptyFlow = (): Flow => ({ read: 0, write: 0, media: 0, bot: 0 });
@@ -33,10 +35,12 @@ function newPartState(part: Part): PartState {
     instances: part.config.instances,
     failed: 0,
     pending: [],
+    replacements: [],
     lastScaleAt: 0,
     downFor: 0,
     warmth: 1,
     backlog: {},
+    drained: {},
     success: 1,
     acceptance: 1,
     breakerUntil: 0,
@@ -82,8 +86,8 @@ export function applyEvent(state: SimState, event: SimEvent, design?: Design): S
     case "repair": {
       const part = state.parts[event.partId];
       if (!part) return state;
-      const failed = event.type === "fail" ? part.failed + event.count : 0;
-      return { ...state, parts: { ...state.parts, [event.partId]: { ...part, failed } } };
+      const next = event.type === "fail" ? { ...part, failed: part.failed + event.count } : { ...part, failed: 0, replacements: [] };
+      return { ...state, parts: { ...state.parts, [event.partId]: next } };
     }
   }
 }
@@ -159,21 +163,42 @@ function callFactor(caller: Part, target: PartState, time: number): number {
   return attempts(1 - target.success, caller.config.retries);
 }
 
+/** Everyone gets an equal part, and whatever a quiet source does not need goes to the others. */
+function fairShare(total: number, others: number[]): number {
+  let left = total;
+  let sharers = others.length + 1;
+  for (const wanted of [...others].sort((a, b) => a - b)) {
+    if (wanted > left / sharers) break;
+    left -= wanted;
+    sharers--;
+  }
+  return left / sharers;
+}
+
+/** What a source is expected to send: last tick's rate, or all it can when it has messages waiting. */
+function expectedFrom(link: Link, most: number, state: SimState): number {
+  const { backlog, drained } = state.parts[link.source];
+  return (backlog[link.id] ?? backlog[QUEUE_KEY] ?? 0) > MESSAGES_WAITING ? most : (drained[link.id] ?? 0);
+}
+
 /** Messages a queue may hand to one consumer this tick, per second. */
-function consumerLimit(source: Part, link: Link, state: SimState, graph: Graph): number {
+function consumerLimit(source: Part, link: Link, state: SimState, graph: Graph, linkFlows: Record<string, Flow>): number {
   const consumer = graph.byId.get(link.target)!;
   const capacity = capacityOf(consumer, state, graph);
   if (!capacity.up || capacity.readOnly) return 0;
-  const sharedBy = graph.incoming.get(consumer.id)!.filter((other) => isAsync(graph.byId.get(other.source)!.kind)).length;
+  const others = graph.incoming.get(consumer.id)!.filter((other) => other.id !== link.id && isAsync(graph.byId.get(other.source)!.kind));
   let units = capacity.units;
   if (consumer.kind === "database") units = (units * consumer.config.shards) / DATABASE_WRITE_UNITS;
-  if (source.kind === "stream" && (consumer.kind === "worker" || consumer.kind === "service")) {
-    units *= Math.min(capacity.healthy, source.config.partitions) / capacity.healthy;
-  }
-  return units / sharedBy;
+  // Sources handled earlier in this tick have already used some of it.
+  const unused = Math.max(0, units - others.reduce((sum, other) => sum + linkFlows[other.id].write, 0));
+  // Each partition feeds one server at a time, so a stream may be unable to use them all.
+  const mostFrom = (sender: Part) =>
+    sender.kind === "stream" && (consumer.kind === "worker" || consumer.kind === "service") ? (units * Math.min(capacity.healthy, sender.config.partitions)) / capacity.healthy : units;
+  const expected = others.map((other) => expectedFrom(other, mostFrom(graph.byId.get(other.source)!), state));
+  return Math.min(unused, mostFrom(source), fairShare(units, expected));
 }
 
-function drainMessages(part: Part, accepted: number, own: PartState, state: SimState, graph: Graph, dt: number) {
+function drainMessages(part: Part, accepted: number, own: PartState, state: SimState, graph: Graph, linkFlows: Record<string, Flow>, dt: number) {
   const links = graph.outgoing.get(part.id)!;
   const sent = new Map<string, number>();
   const backlog: Record<string, number> = {};
@@ -181,7 +206,7 @@ function drainMessages(part: Part, accepted: number, own: PartState, state: SimS
     for (const link of links) sent.set(link.id, accepted);
     return { sent, backlog };
   }
-  const limits = links.map((link) => consumerLimit(part, link, state, graph));
+  const limits = links.map((link) => consumerLimit(part, link, state, graph, linkFlows));
   if (part.kind === "queue") {
     const waiting = (own.backlog[QUEUE_KEY] ?? 0) + accepted * dt;
     const limit = limits.reduce((sum, value) => sum + value, 0);
@@ -242,25 +267,41 @@ function outcomeOf(part: Part, tick: Tick, outcomes: Map<string, Outcome>, state
   return result;
 }
 
-function scale(part: Part, own: PartState, load: number, time: number): Pick<PartState, "instances" | "pending" | "lastScaleAt"> {
-  const { autoScale, minInstances, maxInstances, bootSeconds, instances: fixed } = part.config;
-  if (!autoScale) return { instances: fixed, pending: [], lastScaleAt: own.lastScaleAt };
+type Scaling = Pick<PartState, "instances" | "failed" | "pending" | "replacements" | "lastScaleAt">;
 
-  const ready = own.pending.filter((batch) => batch.readyAt <= time).reduce((sum, batch) => sum + batch.count, 0);
+const readyCount = (batches: PartState["pending"], time: number) => batches.reduce((sum, batch) => sum + (batch.readyAt <= time ? batch.count : 0), 0);
+
+/** Auto scaling also keeps the number of servers up: each crashed one is replaced after the start-up delay. */
+function replaceCrashed(part: Part, own: PartState, time: number): Pick<PartState, "failed" | "replacements"> {
+  const failed = Math.max(0, Math.min(own.failed, own.instances) - readyCount(own.replacements, time));
+  const replacements = own.replacements.filter((batch) => batch.readyAt > time);
+  const missing = failed - replacements.reduce((sum, batch) => sum + batch.count, 0);
+  return { failed, replacements: missing > 0 ? [...replacements, { readyAt: time + part.config.bootSeconds, count: missing }] : replacements };
+}
+
+function scale(part: Part, own: PartState, { load }: Workload, up: boolean, time: number): Scaling {
+  const { autoScale, minInstances, maxInstances, bootSeconds, instances: fixed } = part.config;
+  if (!autoScale) return { instances: fixed, failed: own.failed, pending: [], replacements: [], lastScaleAt: own.lastScaleAt };
+
+  const crashed = replaceCrashed(part, own, time);
+  const ready = readyCount(own.pending, time);
   let pending = own.pending.filter((batch) => batch.readyAt > time);
   let instances = Math.min(maxInstances, Math.max(minInstances, own.instances + ready));
   let lastScaleAt = ready > 0 ? time : own.lastScaleAt;
-  const wanted = Math.min(maxInstances, Math.max(minInstances, Math.ceil((instances * load) / SCALE_TARGET - 1e-9)));
+  // The load is carried by the servers that have not crashed, so only those say how many are needed.
+  const carrying = instances - Math.min(own.failed, instances);
+  const wanted = Math.min(maxInstances, Math.max(minInstances, Math.ceil((carrying * load) / SCALE_TARGET - 1e-9)));
 
   // `ready` servers have not taken traffic yet, so this tick's load would overstate the need.
-  if (load > SCALE_TARGET && pending.length === 0 && ready === 0 && wanted > instances) {
+  // With nothing running there is no load to measure.
+  if (up && load > SCALE_TARGET && pending.length === 0 && ready === 0 && wanted > instances) {
     pending = [{ readyAt: time + bootSeconds, count: wanted - instances }];
     lastScaleAt = time;
-  } else if (load < SCALE_IN_BELOW && pending.length === 0 && time - lastScaleAt > SCALE_IN_COOLDOWN && wanted < instances) {
+  } else if (up && load < SCALE_IN_BELOW && pending.length === 0 && crashed.failed === 0 && time - lastScaleAt > SCALE_IN_COOLDOWN && wanted < instances) {
     instances = wanted;
     lastScaleAt = time;
   }
-  return { instances, pending, lastScaleAt };
+  return { instances, ...crashed, pending, lastScaleAt };
 }
 
 function hourlyCost(part: Part, own: PartState, arriving: number): number {
@@ -313,7 +354,7 @@ export function step(design: Design, previous: SimState, dt: number): { state: S
 
     if (isAsync(part.kind)) {
       const messages = TRAFFIC_CLASSES.reduce((sum, c) => sum + accepted(c), 0);
-      const { sent, backlog } = drainMessages(part, messages, own, state, graph, dt);
+      const { sent, backlog } = drainMessages(part, messages, own, state, graph, linkFlows, dt);
       backlogs.set(part.id, backlog);
       for (const link of graph.outgoing.get(part.id)!) {
         const rate = sent.get(link.id) ?? 0;
@@ -365,7 +406,7 @@ export function step(design: Design, previous: SimState, dt: number): { state: S
     const lostPrimary = part.kind === "database" && (own.failed > 0 || (state.zoneDown && !part.config.managed));
     const breakerOpen = previous.time < own.breakerUntil;
     const trips = !breakerOpen && total(arriving) > 0 && success < BREAKER_OPENS_BELOW;
-    const scaling = scale(part, own, workload.load, time);
+    const scaling = scale(part, own, workload, capacity.up, time);
 
     nextParts[part.id] = {
       ...own,
@@ -373,6 +414,7 @@ export function step(design: Design, previous: SimState, dt: number): { state: S
       downFor: !capacity.up || lostPrimary ? own.downFor + dt : 0,
       warmth: capacity.up ? Math.min(1, own.warmth + dt / CACHE_WARM_SECONDS) : 0,
       backlog,
+      drained: backlogs.has(part.id) ? Object.fromEntries(graph.outgoing.get(part.id)!.map((link) => [link.id, linkFlows[link.id].write])) : {},
       success,
       acceptance: capacity.up ? workload.readShare : 1,
       breakerUntil: trips ? time + BREAKER_OPEN_SECONDS : own.breakerUntil,
@@ -396,7 +438,7 @@ export function step(design: Design, previous: SimState, dt: number): { state: S
       idleInstances: unreachableCopies(part, state, graph, capacity.healthy),
       primaryLost: lostPrimary,
       readOnly: capacity.readOnly,
-      startingInstances: scaling.pending.reduce((sum, batch) => sum + batch.count, 0),
+      startingInstances: [...scaling.pending, ...scaling.replacements].reduce((sum, batch) => sum + batch.count, 0),
       failedRps: Math.max(0, work - blockedTotal - passing - lookupsHandled),
       blockedBots,
       blockedUsers: blockedTotal - blockedBots,

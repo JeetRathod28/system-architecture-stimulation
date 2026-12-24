@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { SimulatorProvider, useSimulatorStore } from "@/components/simulator-context";
 import { Button } from "@/components/ui/controls";
+import { useNames } from "@/components/ui/service-logo";
 import { Workbench } from "@/components/workbench";
 import { findArchitecture, type Architecture } from "@/content/architectures";
 
@@ -18,6 +19,7 @@ export function ArchitectureView({ id }: { id: string }) {
 
 function Tour({ architecture }: { architecture: Architecture }) {
   const store = useSimulatorStore();
+  const names = useNames();
   const [stop, setStop] = useState(-1);
   const [watch, setWatch] = useState<{ label: string; text: string } | null>(null);
   const { tour, experiments } = architecture;
@@ -43,7 +45,7 @@ function Tour({ architecture }: { architecture: Architecture }) {
               <button type="button" aria-expanded={i === stop} onClick={() => visit(i)} className="flex w-full items-start gap-2.5 rounded-lg p-2 text-left font-semibold leading-snug hover:bg-marker-soft aria-expanded:bg-marker-soft">
                 <span aria-hidden className="grid size-5.5 shrink-0 place-items-center rounded-full bg-ink text-xs text-white">{i + 1}</span>{item.title}
               </button>
-              {i === stop && <p className="px-2 pb-2 pl-10">{item.text}</p>}
+              {i === stop && <p className="px-2 pb-2 pl-10">{names(item.text)}</p>}
             </li>
           ))}
         </ol>
@@ -53,11 +55,11 @@ function Tour({ architecture }: { architecture: Architecture }) {
         <h2 className="text-base">Now try to break it</h2>
         <div className="mt-2 space-y-2">
           {experiments.map((experiment) => (
-            <Button key={experiment.label} className="w-full" aria-pressed={watch?.label === experiment.label} onClick={() => { store.getState().restart(); store.getState().setRunning(true); experiment.events.forEach((event) => store.getState().send(event)); setWatch({ label: experiment.label, text: experiment.watch }); }}>{experiment.label}</Button>
+            <Button key={experiment.label} className="w-full" aria-pressed={watch?.label === experiment.label} onClick={() => { store.getState().restart(architecture.traffic); store.getState().setRunning(true); experiment.events.forEach((event) => store.getState().send(event)); setWatch({ label: experiment.label, text: experiment.watch }); }}>{experiment.label}</Button>
           ))}
         </div>
-        <p aria-live="polite" className={watch ? "mt-3 rounded-lg bg-board p-3" : "sr-only"}>{watch && <><strong>Watch for this:</strong> {watch.text}</>}</p>
-        {watch && <Button className="mt-2 w-full" onClick={() => { store.getState().restart(); setWatch(null); }}>Back to normal</Button>}
+        <p aria-live="polite" className={watch ? "mt-3 rounded-lg bg-board p-3" : "sr-only"}>{watch && <><strong>Watch for this:</strong> {names(watch.text)}</>}</p>
+        {watch && <Button className="mt-2 w-full" onClick={() => { store.getState().restart(architecture.traffic); setWatch(null); }}>Back to normal</Button>}
       </section>
     </div>
   );

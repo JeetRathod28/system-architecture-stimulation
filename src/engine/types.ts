@@ -124,6 +124,8 @@ export interface PartState {
   instances: number;
   failed: number;
   pending: { readyAt: number; count: number }[];
+  /** Servers ordered by auto scaling to take the place of crashed ones. */
+  replacements: { readyAt: number; count: number }[];
   lastScaleAt: number;
   /** Seconds since the part lost all capacity. 0 when it is up. */
   downFor: number;
@@ -131,6 +133,8 @@ export interface PartState {
   warmth: number;
   /** Waiting messages per outgoing link. Queues share one entry. */
   backlog: Record<string, number>;
+  /** Messages per second handed over last tick, per outgoing link. */
+  drained: Record<string, number>;
   /** Success rate last tick, used by retries and breakers upstream. */
   success: number;
   acceptance: number;
