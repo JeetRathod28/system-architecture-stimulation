@@ -3,7 +3,8 @@ import { Atkinson_Hyperlegible_Next } from "next/font/google";
 import { Header } from "@/components/site/header";
 import "./globals.css";
 
-const atkinson = Atkinson_Hyperlegible_Next({ subsets: ["latin"], variable: "--font-atkinson" });
+// Next.js has no fallback measurements for this font, and warns on every page unless told not to look for them.
+const atkinson = Atkinson_Hyperlegible_Next({ subsets: ["latin"], variable: "--font-atkinson", adjustFontFallback: false });
 
 export const metadata: Metadata = {
   title: { default: "Breakpoint: a system design simulator", template: "%s | Breakpoint" },
